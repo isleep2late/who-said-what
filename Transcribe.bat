@@ -1,0 +1,45 @@
+@echo off
+setlocal
+REM Drag and drop one or more audio/video files onto this .bat file.
+REM A transcript with speaker labels is saved next to each file as NAME_transcript.txt
+REM
+REM Optional: set SPEAKERS below to the exact number of people if you know it (more accurate).
+REM Leave at 0 to auto-detect.
+set SPEAKERS=0
+REM Model size: tiny, base, small, medium, large-v3  (bigger = slower but more accurate)
+set MODEL=small
+
+set "HERE=%~dp0"
+set "VENV=%HERE%.transcriber-env"
+
+if "%~1"=="" (
+    echo Drag and drop audio or video files onto this file to transcribe them.
+    pause
+    exit /b
+)
+
+if not exist "%VENV%\Scripts\python.exe" (
+    echo First run: setting up, this downloads about 1 GB and takes a few minutes...
+    where py >nul 2>nul && (py -3 -m venv "%VENV%") || (python -m venv "%VENV%")
+    if not exist "%VENV%\Scripts\python.exe" (
+        echo.
+        echo Could not find Python. Install it from https://www.python.org/downloads/
+        echo and tick "Add python.exe to PATH" during install, then try again.
+        pause
+        exit /b 1
+    )
+    "%VENV%\Scripts\python.exe" -m pip install --upgrade pip
+    "%VENV%\Scripts\python.exe" -m pip install torch torchaudio faster-whisper speechbrain scikit-learn av
+    if errorlevel 1 (
+        echo Setup failed. See the messages above.
+        rmdir /s /q "%VENV%"
+        pause
+        exit /b 1
+    )
+)
+
+"%VENV%\Scripts\python.exe" "%HERE%transcribe.py" %* --speakers %SPEAKERS% --model %MODEL%
+
+echo.
+echo Done.
+pause

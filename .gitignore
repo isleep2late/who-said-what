@@ -1,0 +1,3 @@
+.transcriber-env/
+__pycache__/
+*_transcript.txt
