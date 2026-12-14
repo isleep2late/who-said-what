@@ -37,3 +37,7 @@ Edit the top of `Transcribe.bat`, or pass these flags to `transcribe.sh` / `tran
 
 - Labels are generic: Person A is whoever speaks first. It does not know anyone's name.
 - People talking over each other, very similar voices, or heavy background noise can mix up the labels.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
