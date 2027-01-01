@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 VENV="$HERE/.transcriber-env"
 
 if [ $# -eq 0 ]; then
-  echo "Usage: $0 FILE [FILE ...] [--speakers N] [--model small]"
+  echo "Usage: $0 FILE [FILE ...] [--mode transcript|subtitles|both] [--speakers N] [--model small]"
   exit 1
 fi
 
@@ -15,8 +15,11 @@ if [ ! -x "$VENV/bin/python" ]; then
   echo "First run: setting up, this downloads about 1 GB and takes a few minutes..."
   python3 -m venv "$VENV"
   "$VENV/bin/pip" install --upgrade pip
-  "$VENV/bin/pip" install torch torchaudio faster-whisper speechbrain scikit-learn av \
+  "$VENV/bin/pip" install torch torchaudio faster-whisper speechbrain scikit-learn av imageio-ffmpeg \
     || { rm -rf "$VENV"; echo "Setup failed."; exit 1; }
 fi
+
+# Setups from before subtitles were added lack this one package.
+"$VENV/bin/python" -c "import imageio_ffmpeg" 2>/dev/null || "$VENV/bin/pip" install imageio-ffmpeg
 
 exec "$VENV/bin/python" "$HERE/transcribe.py" "$@"

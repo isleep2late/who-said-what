@@ -1,19 +1,23 @@
 """
-Transcribe audio/video files and label who said what (Person A, Person B, ...).
+Transcribe audio/video files, label who said what, and optionally add subtitles to videos.
 
 Usage:
-    python transcribe.py FILE [FILE ...] [--speakers N] [--model small] [--no-speakers]
+    python transcribe.py FILE [FILE ...] [--mode transcript|subtitles|both] [--speakers N] [--model small]
 
-Writes FILE_transcript.txt next to each input file.
+Transcript mode writes FILE_transcript.txt next to each input file.
+Subtitle mode writes FILE_subtitled.mp4 (subtitles drawn on the picture) and FILE_subtitles.srt.
+Speakers are named from the conversation when possible ("Hi Ryan"), otherwise Person A, Person B, ...
 Everything runs locally; models download once on first use (no account or token needed).
 """
 import argparse
 import os
-import string
 import sys
 import time
 
 import numpy as np
+
+import subtitles
+from speaker_names import infer_names, label_speakers
 
 SAMPLE_RATE = 16000
 
@@ -31,9 +35,15 @@ def load_audio(path):
 
     chunks = []
     with av.open(path) as container:
+        if not container.streams.audio:
+            raise ValueError("this file has no audio track")
         stream = container.streams.audio[0]
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
         for frame in container.decode(stream):
+            if not chunks and frame.time is not None:
+                # Audio can start later than the video; pad so timestamps match the picture.
+                delay = frame.time - (container.start_time or 0) / 1_000_000
+                chunks.append(np.zeros(max(0, round(delay * SAMPLE_RATE)), dtype=np.int16))
             for f in resampler.resample(frame):
                 chunks.append(f.to_ndarray().reshape(-1))
         for f in resampler.resample(None):
@@ -83,7 +93,7 @@ def split_into_chunks(words, max_gap=0.6, max_len=8.0):
     if cur:
         chunks.append(cur)
     return [
-        {"start": c[0]["start"], "end": c[-1]["end"], "text": "".join(w["text"] for w in c).strip()}
+        {"start": c[0]["start"], "end": c[-1]["end"], "text": "".join(w["text"] for w in c).strip(), "words": c}
         for c in chunks
     ]
 
@@ -156,14 +166,9 @@ def assign_speakers(audio, chunks, num_speakers, threshold):
     return len(order)
 
 
-def speaker_name(n):
-    letters = string.ascii_uppercase
-    return "Person " + (letters[n] if n < 26 else letters[n // 26 - 1] + letters[n % 26])
-
-
-def write_transcript(path, chunks, with_speakers):
+def write_transcript(path, chunks, labels):
     lines = []
-    if with_speakers:
+    if labels:
         # Merge consecutive chunks from the same person into one paragraph.
         turns = []
         for c in chunks:
@@ -173,7 +178,7 @@ def write_transcript(path, chunks, with_speakers):
             else:
                 turns.append(dict(c))
         for t in turns:
-            lines.append(f"[{fmt_time(t['start'])}] {speaker_name(t['speaker'])}: {t['text']}")
+            lines.append(f"[{fmt_time(t['start'])}] {labels[t['speaker']]}: {t['text']}")
     else:
         for c in chunks:
             lines.append(f"[{fmt_time(c['start'])}] {c['text']}")
@@ -181,38 +186,98 @@ def write_transcript(path, chunks, with_speakers):
         f.write("\n\n".join(lines) + "\n")
 
 
-def process(path, args):
+def name_speakers(chunks, use_names):
+    """Return {speaker: label} and show which clue each name came from, so a wrong guess is easy to spot."""
+    names = infer_names(chunks) if use_names else {}
+    labels = label_speakers(list(dict.fromkeys(c["speaker"] for c in chunks)), names)
+    for sp, label in labels.items():
+        if sp in names:
+            print(f"    {label}  <- [{fmt_time(names[sp]['time'])}] \"{names[sp]['quote']}\"")
+        else:
+            print(f"    {label}")
+    return labels
+
+
+def process(path, args, mode):
     print(f"\n=== {os.path.basename(path)} ===")
     t0 = time.time()
+    video = None
+    if mode != "transcript":
+        video = subtitles.video_info(path)
+        if not video:
+            print("  No video in this file, so writing a transcript instead.")
+            mode = "transcript"
     audio = load_audio(path)  # handles mp4, mkv, mov, mp3, wav, m4a...
     words = transcribe(audio, args.model, args.language)
     if not words:
         print("  No speech found.")
         return
     chunks = split_into_chunks(words)
-    with_speakers = not args.no_speakers
-    if with_speakers:
+    labels = None
+    if not args.no_speakers:
         n = assign_speakers(audio, chunks, args.speakers, args.threshold)
-        print(f"  Found {n} speaker(s).")
-    out = os.path.splitext(path)[0] + "_transcript.txt"
-    write_transcript(out, chunks, with_speakers)
-    print(f"  Saved: {out}  ({time.time() - t0:.0f}s)")
+        print(f"  Found {n} speaker(s):")
+        labels = name_speakers(chunks, not args.no_names)
+    base = os.path.splitext(path)[0]
+    if mode in ("transcript", "both"):
+        write_transcript(base + "_transcript.txt", chunks, labels)
+        print(f"  Saved: {base}_transcript.txt")
+    if mode in ("subtitles", "both"):
+        # Vertical videos have room for fewer characters per line.
+        cues = subtitles.make_cues(chunks, labels, 42 if video["width"] >= video["height"] else 30)
+        subtitles.write_srt(base + "_subtitles.srt", cues)
+        print(f"  Saved: {base}_subtitles.srt")
+        subtitles.burn(path, cues, base + "_subtitled.mp4", video)
+        print(f"  Saved: {base}_subtitled.mp4")
+    print(f"  Finished in {time.time() - t0:.0f}s")
+
+
+def has_video(path):
+    try:
+        return subtitles.video_info(path) is not None
+    except Exception:
+        return False  # process() will report what is wrong with the file
+
+
+def ask_mode(files):
+    """Ask what to make, but only when there is a video and someone there to answer."""
+    if not sys.stdin.isatty() or not any(has_video(f) for f in files):
+        return "transcript"
+    print("What would you like?")
+    print("  1. Transcript (text file)")
+    print("  2. Video with subtitles")
+    print("  3. Both")
+    while True:
+        try:
+            choice = input("Type 1, 2 or 3, then press Enter [1]: ").strip()
+        except EOFError:
+            choice = ""
+        mode = {"": "transcript", "1": "transcript", "2": "subtitles", "3": "both"}.get(choice)
+        if mode:
+            return mode
 
 
 def main():
     p = argparse.ArgumentParser(description="Transcribe audio/video with speaker labels.")
     p.add_argument("files", nargs="+")
+    p.add_argument("--mode", choices=["ask", "transcript", "subtitles", "both"], default="ask",
+                   help="what to make; the default asks when you give it a video")
     p.add_argument("--speakers", type=int, default=0, help="exact number of speakers, if you know it (more accurate)")
     p.add_argument("--model", default="small", help="tiny, base, small, medium, large-v3 (bigger = slower, more accurate)")
     p.add_argument("--language", default=None, help="e.g. en; default is auto-detect")
     p.add_argument("--threshold", type=float, default=0.75, help="speaker split sensitivity; lower = more speakers")
     p.add_argument("--no-speakers", action="store_true", help="plain transcript, no speaker labels")
+    p.add_argument("--no-names", action="store_true", help="always use Person A, Person B, ... instead of guessing names")
     args = p.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")  # some consoles can't print every character people say
+
+    mode = ask_mode(args.files) if args.mode == "ask" else args.mode
 
     failed = 0
     for f in args.files:
         try:
-            process(f, args)
+            process(f, args, mode)
         except Exception as e:
             failed += 1
             print(f"  ERROR on {f}: {e}")

@@ -1,3 +1,6 @@
 .transcriber-env/
 __pycache__/
 *_transcript.txt
+*_subtitles.srt
+*_subtitled.mp4
+*.part

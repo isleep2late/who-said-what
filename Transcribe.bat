@@ -1,13 +1,16 @@
 @echo off
 setlocal
 REM Drag and drop one or more audio/video files onto this .bat file.
-REM A transcript with speaker labels is saved next to each file as NAME_transcript.txt
+REM For a video it asks whether you want a transcript, a subtitled video, or both.
+REM Results are saved next to each file as NAME_transcript.txt and NAME_subtitled.mp4
 REM
 REM Optional: set SPEAKERS below to the exact number of people if you know it (more accurate).
 REM Leave at 0 to auto-detect.
 set SPEAKERS=0
 REM Model size: tiny, base, small, medium, large-v3  (bigger = slower but more accurate)
 set MODEL=small
+REM What to make: ask, transcript, subtitles, both
+set MODE=ask
 
 set "HERE=%~dp0"
 set "VENV=%HERE%.transcriber-env"
@@ -29,7 +32,7 @@ if not exist "%VENV%\Scripts\python.exe" (
         exit /b 1
     )
     "%VENV%\Scripts\python.exe" -m pip install --upgrade pip
-    "%VENV%\Scripts\python.exe" -m pip install torch torchaudio faster-whisper speechbrain scikit-learn av
+    "%VENV%\Scripts\python.exe" -m pip install torch torchaudio faster-whisper speechbrain scikit-learn av imageio-ffmpeg
     if errorlevel 1 (
         echo Setup failed. See the messages above.
         rmdir /s /q "%VENV%"
@@ -38,7 +41,10 @@ if not exist "%VENV%\Scripts\python.exe" (
     )
 )
 
-"%VENV%\Scripts\python.exe" "%HERE%transcribe.py" %* --speakers %SPEAKERS% --model %MODEL%
+REM Setups from before subtitles were added lack this one package.
+if not exist "%VENV%\Lib\site-packages\imageio_ffmpeg" "%VENV%\Scripts\python.exe" -m pip install imageio-ffmpeg
+
+"%VENV%\Scripts\python.exe" "%HERE%transcribe.py" %* --speakers %SPEAKERS% --model %MODEL% --mode %MODE%
 
 echo.
 echo Done.
