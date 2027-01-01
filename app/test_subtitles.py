@@ -1,7 +1,7 @@
 """Run with: python -m unittest"""
 import unittest
 
-from subtitles import _stamp, make_cues
+from subtitles import _stamp, _sung, make_cues
 
 
 def chunk(text, speaker=0, start=0.0, step=0.3):
@@ -24,6 +24,10 @@ class Cues(unittest.TestCase):
         cues = make_cues([chunk("Hi Ryan."), chunk("Yes?", 1, 0.6), chunk("What's up?", 0, 0.9)], {0: "A", 1: "B"})
         for a, b in zip(cues, cues[1:]):
             self.assertLessEqual(a["end"], b["start"])
+
+    def test_words_light_up_at_the_right_time(self):
+        line = [{"text": " Hey", "start": 1.0, "end": 1.5}, {"text": " you", "start": 2.0, "end": 2.25}]
+        self.assertEqual(_sung({"start": 0.5, "words": [line]}), r"{\k50}{\kf50}Hey{\k50}{\kf25} you")
 
     def test_no_labels(self):
         self.assertEqual(make_cues([chunk("Hi.")], None)[0]["prefix"], "")

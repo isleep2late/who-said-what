@@ -12,22 +12,35 @@ Everything runs locally. It uses [faster-whisper](https://github.com/SYSTRAN/fas
 
 ## Use it
 
-**Windows:** Keep all the files in this folder together, then drag one or more files onto `Transcribe.bat`. You need [Python 3](https://www.python.org/downloads/); tick "Add python.exe to PATH" when you install it.
+**Windows:** Download `who-said-what.zip` from the [latest release](https://github.com/isleep2late/who-said-what/releases/latest) and unzip it. Then drag one or more files onto one of these:
+
+| File | What it does |
+|---|---|
+| `Transcript.bat` | Text file of who said what, with names |
+| `Transcript with options.bat` | Same, but you choose names, Person A / Person B, or no names |
+| `Add subtitles.bat` | Subtitles on a second copy of a video, or on the video itself, with or without names. For a song, makes a video with the words lighting up as they are sung |
+| `Remove subtitles.bat` | Undoes `Add subtitles.bat` |
+| `Everything.bat` | Everything above, plus `.srt` subtitle files, from one menu |
+
+They take nearly any audio or video format: mp4, m4v, mov, mkv, avi, wmv, webm, flv, mpg, 3gp, mp3, m4a, wav, flac, ogg, opus, wma, aiff and more. Copy-protected files, such as some old iTunes purchases, will not open.
+
+Keep the `app` folder next to them. You need [Python 3](https://www.python.org/downloads/); tick "Add python.exe to PATH" when you install it.
 
 **Linux / macOS:**
 ```bash
 ./transcribe.sh meeting.mp4 interview.mp3
 ```
 
-The first run sets up a local environment and downloads about 1 GB of models.
+The first run sets up a local environment and downloads about 1 GB of models. Results are saved next to the original file.
 
-If you drop a video, it asks what you want:
+## Adding and removing subtitles
 
-1. **Transcript**: `NAME_transcript.txt`
-2. **Video with subtitles**: `NAME_subtitled.mp4`, a copy with the subtitles drawn on the picture so they show everywhere, plus `NAME_subtitles.srt` for editors and sites like YouTube
-3. **Both**
+Subtitles are drawn on the picture, so they show up everywhere. They can't be erased from a picture afterwards, so the original is always kept:
 
-Your original file is never changed. Audio files go straight to a transcript.
+- **Second copy:** makes `NAME_subtitled.mp4` and leaves your video alone. Removing deletes that copy.
+- **This video:** the subtitled version takes the video's place as `NAME.mp4`, and the original is renamed `NAME_original`. Removing puts the original back exactly as it was.
+
+Keep the files in the same folder. If the original is missing, `Remove subtitles.bat` changes nothing.
 
 ## How speakers get names
 
@@ -47,11 +60,11 @@ The window shows which sentence each name came from, so you can check its guesse
 
 ## Options
 
-Edit the top of `Transcribe.bat`, or pass these flags to `transcribe.sh` / `transcribe.py`:
+On Windows, set `SPEAKERS` and `MODEL` at the top of `app\run.cmd`. Otherwise pass these flags to `transcribe.sh` / `app/transcribe.py`:
 
 | Option | Default | What it does |
 |---|---|---|
-| `--mode` | `ask` | `transcript`, `subtitles`, `both`, or `ask` to choose when you give it a video. |
+| `--mode` | `ask` | `ask` shows a menu. Or: `transcript`, `subtitles` (second copy), `patch` (this video), `both` (transcript and second copy), `lyrics` (video of a song), `srt`, `remove`. |
 | `--speakers N` | auto | Exact number of speakers. Setting it noticeably improves accuracy. |
 | `--model` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`. Bigger models are slower but more accurate. |
 | `--language` | auto | Language code, e.g. `en`. |
@@ -63,11 +76,14 @@ Edit the top of `Transcribe.bat`, or pass these flags to `transcribe.sh` / `tran
 
 - Names are educated guesses. If someone else answers "Hi Ryan", they may be labeled Ryan. Name clues are only recognized in English.
 - If one person's voice is mistaken for two, they can show up as Ryan A and Ryan B. Setting `--speakers` helps.
+- Lyrics are less accurate than speech, because music makes the words harder to hear. A bigger `--model` helps.
 - People talking over each other, very similar voices, or heavy background noise can mix up the labels.
 
 ## Development
 
-Run the tests with `python -m unittest`. They need no extra packages.
+Run the tests with `python -m unittest discover app`. The undo tests are skipped unless the program's packages are installed.
+
+Pushing a tag such as `v1.0.0` publishes a release, using the text in `RELEASE_NOTES.md`.
 
 ## License
 
