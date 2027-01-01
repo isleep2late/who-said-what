@@ -1,0 +1,18 @@
+# Pushing a tag like v1.0.0 publishes a release with a ready-to-use zip.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover app
+      - run: git archive --format=zip --prefix=who-said-what/ -o who-said-what.zip HEAD
+      - run: gh release create "$TAG" who-said-what.zip --title "Who Said What $TAG" --notes-file RELEASE_NOTES.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

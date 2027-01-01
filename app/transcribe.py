@@ -2,10 +2,12 @@
 Transcribe audio/video files, label who said what, and optionally add subtitles to videos.
 
 Usage:
-    python transcribe.py FILE [FILE ...] [--mode transcript|subtitles|both] [--speakers N] [--model small]
+    python transcribe.py FILE [FILE ...] [--mode transcript|subtitles|patch|both|lyrics|srt|remove] [--speakers N] [--model small]
 
 Transcript mode writes FILE_transcript.txt next to each input file.
-Subtitle mode writes FILE_subtitled.mp4 (subtitles drawn on the picture) and FILE_subtitles.srt.
+Subtitles mode writes FILE_subtitled.mp4, a copy with the subtitles drawn on the picture.
+Patch mode puts them on FILE itself and keeps the original as FILE_original; remove mode undoes either.
+Lyrics mode turns a song into FILE_lyrics.mp4, where the words light up as they are sung.
 Speakers are named from the conversation when possible ("Hi Ryan"), otherwise Person A, Person B, ...
 Everything runs locally; models download once on first use (no account or token needed).
 """
@@ -20,6 +22,7 @@ import subtitles
 from speaker_names import infer_names, label_speakers
 
 SAMPLE_RATE = 16000
+VIDEO_MODES = {"subtitles": "copy", "both": "copy", "patch": "patch", "lyrics": "lyrics"}
 
 
 def fmt_time(seconds):
@@ -32,6 +35,13 @@ def fmt_time(seconds):
 def load_audio(path):
     """Decode any audio/video file to 16 kHz mono float32 (no separate ffmpeg install needed)."""
     import av
+
+    if not os.path.isfile(path):
+        raise ValueError("file not found")
+    try:
+        av.open(path).close()
+    except av.FFmpegError:
+        raise ValueError("can't read this file. It may be damaged, copy-protected, or not audio or video") from None
 
     chunks = []
     with av.open(path) as container:
@@ -51,7 +61,7 @@ def load_audio(path):
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
-def transcribe(audio, model_name, language):
+def transcribe(audio, model_name, language, singing=False):
     from faster_whisper import WhisperModel
 
     try:
@@ -64,7 +74,11 @@ def transcribe(audio, model_name, language):
     model = WhisperModel(model_name, device=device, compute_type=compute)
 
     segments, info = model.transcribe(
-        audio, language=language, vad_filter=True, word_timestamps=True
+        audio, language=language, word_timestamps=True,
+        # The silence filter mistakes singing over music for noise, so songs go without it. The other two settings
+        # stop the made-up or repeated lines that instrumental parts would otherwise cause.
+        vad_filter=not singing, condition_on_previous_text=not singing,
+        hallucination_silence_threshold=2.0 if singing else None,
     )
     print(f"  Language: {info.language}  |  Length: {fmt_time(info.duration)}")
 
@@ -198,17 +212,28 @@ def name_speakers(chunks, use_names):
     return labels
 
 
-def process(path, args, mode):
+def process(path, args):
+    mode = args.mode
     print(f"\n=== {os.path.basename(path)} ===")
     t0 = time.time()
     video = None
-    if mode != "transcript":
-        video = subtitles.video_info(path)
-        if not video:
-            print("  No video in this file, so writing a transcript instead.")
-            mode = "transcript"
-    audio = load_audio(path)  # handles mp4, mkv, mov, mp3, wav, m4a...
-    words = transcribe(audio, args.model, args.language)
+    if mode == "remove":
+        print(f"  Subtitles removed. Your video: {subtitles.remove_subtitles(path)}")
+        return
+    if mode in VIDEO_MODES:
+        video = video_or_none(path)
+        if not video and mode != "lyrics":
+            mode = args.audio_mode
+            if mode is None:
+                mode = "transcript" if args.mode == "both" else "lyrics"
+        elif video and mode == "lyrics":
+            mode = "subtitles"
+        if mode in VIDEO_MODES:
+            subtitles.plan_output(path, VIDEO_MODES[mode])  # find problems before the slow part
+    audio = load_audio(path)
+    if mode == "lyrics":
+        video = {"width": 1280, "height": 720, "duration": len(audio) / SAMPLE_RATE}
+    words = transcribe(audio, args.model, args.language, singing=mode == "lyrics")
     if not words:
         print("  No speech found.")
         return
@@ -222,46 +247,98 @@ def process(path, args, mode):
     if mode in ("transcript", "both"):
         write_transcript(base + "_transcript.txt", chunks, labels)
         print(f"  Saved: {base}_transcript.txt")
-    if mode in ("subtitles", "both"):
+    if mode == "srt" or mode in VIDEO_MODES:
         # Vertical videos have room for fewer characters per line.
-        cues = subtitles.make_cues(chunks, labels, 42 if video["width"] >= video["height"] else 30)
+        vertical = video and video["width"] < video["height"]
+        cues = subtitles.make_cues(chunks, labels, 30 if vertical or mode == "lyrics" else 42)
+    if mode == "srt":
         subtitles.write_srt(base + "_subtitles.srt", cues)
         print(f"  Saved: {base}_subtitles.srt")
-        subtitles.burn(path, cues, base + "_subtitled.mp4", video)
-        print(f"  Saved: {base}_subtitled.mp4")
+    if mode in VIDEO_MODES:
+        out, backup = subtitles.add_subtitles(path, cues, video, VIDEO_MODES[mode])
+        print(f"  Saved: {out}")
+        if backup:
+            print(f"  Your original is kept as {backup}")
+            print("  To undo, drop the video on 'Remove subtitles'.")
     print(f"  Finished in {time.time() - t0:.0f}s")
 
 
-def has_video(path):
+def video_or_none(path):
+    """Details of the picture, or None for audio files. Also None for unreadable files; load_audio reports those."""
     try:
-        return subtitles.video_info(path) is not None
+        return subtitles.video_info(path)
     except Exception:
-        return False  # process() will report what is wrong with the file
+        return None
 
 
-def ask_mode(files):
-    """Ask what to make, but only when there is a video and someone there to answer."""
-    if not sys.stdin.isatty() or not any(has_video(f) for f in files):
-        return "transcript"
-    print("What would you like?")
-    print("  1. Transcript (text file)")
-    print("  2. Video with subtitles")
-    print("  3. Both")
+def choose(question, options):
+    """options: [(value, description)]. Enter picks the first."""
+    print(f"\n{question}")
+    for n, (_, text) in enumerate(options, 1):
+        print(f"  {n}. {text}")
     while True:
         try:
-            choice = input("Type 1, 2 or 3, then press Enter [1]: ").strip()
+            answer = input(f"Type a number from 1 to {len(options)}, then press Enter [1]: ").strip() or "1"
         except EOFError:
-            choice = ""
-        mode = {"": "transcript", "1": "transcript", "2": "subtitles", "3": "both"}.get(choice)
-        if mode:
-            return mode
+            answer = "1"
+        if answer.isdecimal() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][0]
+
+
+def ask(args):
+    """Replace an ask... mode with the user's choices. With nobody there to answer, use the defaults."""
+    menu = args.mode
+    args.mode = "subtitles" if menu == "ask-subtitles" else "transcript"
+    if not sys.stdin.isatty():
+        return
+    videos = [f for f in args.files if video_or_none(f)]
+    songs = len(videos) < len(args.files)
+    if menu == "ask-subtitles":
+        if videos:
+            args.mode = choose("Where should the subtitles go?", [
+                ("subtitles", "On a second copy of the video"),
+                ("patch", "On this video (the original is kept so you can undo it)")])
+        if songs:
+            args.audio_mode = choose("For a song or other audio file, what should it make?", [
+                ("lyrics", "A video of it, with the words lighting up as they're sung or spoken"),
+                ("srt", "A separate subtitle file (.srt)")])
+    elif menu == "ask":
+        options = [("transcript", "Transcript (text file)")]
+        if videos:
+            options += [("subtitles", "Add subtitles to a second copy of the video"),
+                        ("patch", "Add subtitles to this video (can be undone)"),
+                        ("both", "Transcript and a second copy with subtitles")]
+        if songs:
+            options += [("lyrics", "Video of a song, with the words lighting up as they're sung")]
+        options += [("srt", "Separate subtitle file (.srt)"), ("remove", "Remove subtitles this program added")]
+        args.mode = choose("What would you like to do?", options)
+    if args.mode == "remove":
+        return
+    styles = [("names", "Names figured out from the conversation (Person A, B... if unknown)"),
+              ("letters", "Always Person A, Person B, ..."),
+              ("none", "Don't show who is talking")]
+    if args.mode == "lyrics" or not videos and args.audio_mode == "lyrics":
+        styles.insert(0, styles.pop())  # lyrics rarely need names
+    names = choose("How should it show who is talking?", styles)
+    args.no_names, args.no_speakers = names == "letters", names == "none"
+    if menu == "ask" and not args.no_speakers:
+        while True:
+            try:
+                answer = input("\nHow many people are talking? Press Enter if you're not sure: ").strip() or "0"
+            except EOFError:
+                answer = "0"
+            if answer.isdecimal():
+                args.speakers = int(answer)
+                return
 
 
 def main():
     p = argparse.ArgumentParser(description="Transcribe audio/video with speaker labels.")
     p.add_argument("files", nargs="+")
-    p.add_argument("--mode", choices=["ask", "transcript", "subtitles", "both"], default="ask",
-                   help="what to make; the default asks when you give it a video")
+    p.add_argument("--mode", default="ask",
+                   choices=["ask", "ask-transcript", "ask-subtitles", "transcript", "subtitles", "patch", "both", "lyrics",
+                            "srt", "remove"],
+                   help="what to do; the ask modes let you pick from a menu")
     p.add_argument("--speakers", type=int, default=0, help="exact number of speakers, if you know it (more accurate)")
     p.add_argument("--model", default="small", help="tiny, base, small, medium, large-v3 (bigger = slower, more accurate)")
     p.add_argument("--language", default=None, help="e.g. en; default is auto-detect")
@@ -269,15 +346,17 @@ def main():
     p.add_argument("--no-speakers", action="store_true", help="plain transcript, no speaker labels")
     p.add_argument("--no-names", action="store_true", help="always use Person A, Person B, ... instead of guessing names")
     args = p.parse_args()
+    args.audio_mode = None  # what to make from audio files when a video mode was picked
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # some consoles can't print every character people say
 
-    mode = ask_mode(args.files) if args.mode == "ask" else args.mode
+    if args.mode.startswith("ask"):
+        ask(args)
 
     failed = 0
     for f in args.files:
         try:
-            process(f, args, mode)
+            process(f, args)
         except Exception as e:
             failed += 1
             print(f"  ERROR on {f}: {e}")
